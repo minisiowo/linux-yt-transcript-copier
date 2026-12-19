@@ -13,7 +13,8 @@ import yt_dlp
 
 
 APP_NAME = "YouTube Transcript Copier"
-LANGUAGES = ["pl", "en"]
+# Używane tylko wtedy, gdy nie da się ustalić oryginalnego języka filmu
+FALLBACK_LANGUAGES = ["en", "pl"]
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
 VIDEO_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{11}$")
 # Opcjonalny plik z ciasteczkami YouTube (format Netscape) - pomaga yt-dlp, gdy YouTube żąda logowania
@@ -42,20 +43,38 @@ def get_video_id(url):
     return None
 
 
-def pick_subtitle_track(tracks, original_only=False):
-    """Wybiera ścieżkę napisów w formacie json3 wg kolejności LANGUAGES (np. 'en' pasuje też do 'en-US')"""
-    for language in LANGUAGES:
-        for track_language, formats in tracks.items():
-            base_language = track_language.split("-")[0]
-            if base_language != language:
-                continue
-            # Automatyczne napisy oznaczone "-orig" to oryginał, pozostałe są maszynowo tłumaczone
-            if original_only and not track_language.endswith("-orig"):
-                continue
-            for subtitle_format in formats:
-                if subtitle_format.get("ext") == "json3":
-                    return subtitle_format["url"]
+def get_original_language(info):
+    """Zwraca oryginalny język filmu (np. 'en' lub 'en-US') albo None, gdy jest nieznany"""
+    if info.get("language"):
+        return info["language"]
+    # Automatyczne napisy oznaczone "-orig" to oryginał, pozostałe są maszynowo tłumaczone
+    for track_language in info.get("automatic_captions") or {}:
+        if track_language.endswith("-orig"):
+            return track_language.removesuffix("-orig")
     return None
+
+
+def pick_subtitle_track(tracks, language):
+    """Wybiera napisy json3 w danym języku: najpierw oryginał i dokładne dopasowanie, potem warianty (np. 'en' i 'en-US')"""
+    base_language = language.split("-")[0]
+    variants = [track for track in tracks if track.split("-")[0] == base_language]
+    for track_language in [f"{language}-orig", f"{base_language}-orig", language, base_language, *variants]:
+        for subtitle_format in tracks.get(track_language) or []:
+            if subtitle_format.get("ext") == "json3":
+                return subtitle_format["url"]
+    return None
+
+
+def pick_subtitle_url(info):
+    """Wybiera napisy w oryginalnym języku filmu, nigdy tłumaczenie; ręczne mają pierwszeństwo przed automatycznymi"""
+    original_language = get_original_language(info)
+    languages = [original_language] if original_language else FALLBACK_LANGUAGES
+    for language in languages:
+        for source in ("subtitles", "automatic_captions"):
+            url = pick_subtitle_track(info.get(source) or {}, language)
+            if url:
+                return url
+    raise LookupError(f"No subtitles found in the video's original language ({original_language or 'unknown'}).")
 
 
 def fetch_transcript(video_id):
@@ -72,13 +91,7 @@ def fetch_transcript(video_id):
         options["cookiefile"] = COOKIES_FILE
     with yt_dlp.YoutubeDL(options) as ydl:
         info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
-        subtitle_url = (
-            pick_subtitle_track(info.get("subtitles") or {})
-            or pick_subtitle_track(info.get("automatic_captions") or {}, original_only=True)
-            or pick_subtitle_track(info.get("automatic_captions") or {})
-        )
-        if not subtitle_url:
-            raise LookupError("No Polish or English subtitles found for this video.")
+        subtitle_url = pick_subtitle_url(info)
         data = json.loads(ydl.urlopen(subtitle_url).read().decode("utf-8"))
 
     # Segmenty w obrębie zdarzenia sklejamy bezpośrednio, a kolejne zdarzenia (linie napisów) spacją

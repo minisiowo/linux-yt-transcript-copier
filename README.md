@@ -3,7 +3,7 @@
 A simple Linux script that:
 
 - reads a YouTube video URL from the clipboard,
-- fetches a transcript in `pl` or `en` via `yt-dlp`,
+- fetches a transcript in the video's original language via `yt-dlp` (never a translation),
 - copies the result back to the clipboard,
 - sends a desktop notification through `notify-send`.
 
